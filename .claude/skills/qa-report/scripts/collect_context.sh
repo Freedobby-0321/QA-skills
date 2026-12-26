@@ -15,11 +15,20 @@ BASE=""
 TARGET_PATH=""
 REPO=""
 
+# 한글 등 비ASCII 경로를 그대로 출력하고, 사용자 diff 설정에 파싱이 흔들리지 않게 한다
+git() {
+  command git -c core.quotepath=false -c diff.noprefix=false -c diff.mnemonicprefix=false "$@"
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --base) BASE="${2:-}"; shift 2 ;;
-    --path) TARGET_PATH="${2:-}"; shift 2 ;;
-    --repo) REPO="${2:-}"; shift 2 ;;
+    --base|--path|--repo)
+      [ $# -ge 2 ] && [ -n "$2" ] || { echo "$1 옵션에는 값이 필요합니다." >&2; exit 1; } ;;
+  esac
+  case "$1" in
+    --base) BASE="$2"; shift 2 ;;
+    --path) TARGET_PATH="$2"; shift 2 ;;
+    --repo) REPO="$2"; shift 2 ;;
     -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
     *) echo "알 수 없는 옵션: $1" >&2; exit 1 ;;
   esac
@@ -38,23 +47,30 @@ fi
 
 section() { printf '\n===== %s =====\n' "$1"; }
 
-# 테스트 파일로 보이는 경로인지 판단
+# 테스트 파일로 보이는 경로인지 판단.
+# 부분 문자열로 보면 inspector.js, latest.js 같은 소스가 빠지므로 디렉터리명·파일명 규칙으로만 본다.
 is_test_path() {
-  case "$1" in
-    *test*|*Test*|*spec*|*Spec*|*__tests__*|*/tests/*) return 0 ;;
+  local p="/$1" name="${1##*/}"
+  case "$p" in
+    */test/*|*/tests/*|*/__tests__/*|*/spec/*|*/specs/*|*/e2e/*) return 0 ;;
+  esac
+  case "$name" in
+    test_*|conftest.py|*.test.*|*.spec.*|*_test.*|*_spec.*|*-test.*|*-spec.*|*.cy.*) return 0 ;;
+    *Test.java|*Tests.java|*Test.kt|*Tests.kt|*Test.cs|*Tests.cs|*Test.php|*Tests.swift|*Spec.scala|*Spec.groovy) return 0 ;;
     *) return 1 ;;
   esac
 }
 
 if [ -n "$TARGET_PATH" ]; then
+  [ -e "$TARGET_PATH" ] || { echo "대상 경로가 없습니다: $TARGET_PATH" >&2; exit 1; }
   section "대상 경로: $TARGET_PATH"
   find "$TARGET_PATH" -type f \
     ! -path '*/node_modules/*' ! -path '*/.git/*' ! -path '*/dist/*' ! -path '*/build/*' \
     | head -200
 
   section "이 경로의 테스트 파일"
-  find "$TARGET_PATH" -type f \( -name '*test*' -o -name '*spec*' -o -name '*Test*' \) \
-    ! -path '*/node_modules/*' | head -50
+  find "$TARGET_PATH" -type f ! -path '*/node_modules/*' ! -path '*/.git/*' \
+    | while IFS= read -r c; do is_test_path "$c" && echo "$c"; done | head -50
 
   section "최근 변경 이력"
   git log --oneline -15 -- "$TARGET_PATH" 2>/dev/null
@@ -62,6 +78,9 @@ if [ -n "$TARGET_PATH" ]; then
 fi
 
 # --- 디프 기준 분석 ---
+# 하위 디렉터리에서 실행해도 경로 기준이 같도록 저장소 루트로 이동한다
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
 if [ -z "$BASE" ]; then
   for candidate in origin/main origin/master origin/develop main master; do
     if git rev-parse --verify "$candidate" >/dev/null 2>&1; then BASE="$candidate"; break; fi
@@ -94,13 +113,15 @@ echo "base : $BASE ($MERGE_BASE)"
 echo "head : $(git rev-parse --short HEAD) $(git log -1 --pretty=%s)"
 
 section "변경 통계"
-git diff --stat "$MERGE_BASE"...HEAD
+# 커밋되지 않은 변경까지 보도록 merge-base 와 작업 트리를 비교한다
+git diff --stat "$MERGE_BASE"
 if [ -n "$(git status --porcelain)" ]; then
   echo "(커밋되지 않은 변경 있음)"
   git status --short
 fi
 
-CHANGED="$(git diff --name-only "$MERGE_BASE"...HEAD; git diff --name-only HEAD)"
+UNTRACKED="$(git ls-files --others --exclude-standard)"
+CHANGED="$(git diff --name-only "$MERGE_BASE"; printf '%s\n' "$UNTRACKED")"
 CHANGED="$(printf '%s\n' "$CHANGED" | sort -u | sed '/^$/d')"
 
 section "변경된 소스 파일"
@@ -121,9 +142,9 @@ done
 section "변경된 함수·심볼 후보"
 {
   # 디프 훅 헤더의 함수 컨텍스트 (변경된 줄이 속한 함수)
-  git diff -U0 "$MERGE_BASE"...HEAD | grep -E '^@@.*@@ .+' | sed -e 's/^@@[^@]*@@ *//' -e 's/^/[문맥] /'
+  git diff -U0 "$MERGE_BASE" | grep -E '^@@.*@@ .+' | sed -e 's/^@@[^@]*@@ *//' -e 's/^/[문맥] /'
   # 추가·삭제된 정의부 (언어 무관 휴리스틱)
-  git diff -U0 "$MERGE_BASE"...HEAD | grep -E '^[+-]' | grep -vE '^(\+\+\+|---)' \
+  git diff -U0 "$MERGE_BASE" | grep -E '^[+-]' | grep -vE '^(\+\+\+|---)' \
     | grep -E '(function |def |class |interface |type |struct |fun |func |const [A-Za-z_]+ *= *\(|=> *\{)' \
     | sed -e 's/^+[[:space:]]*/[추가] /' -e 's/^-[[:space:]]*/[삭제] /'
 } | sort -u | head -60
@@ -138,22 +159,33 @@ cat <<'NOTE'
   "조용히 같이 바뀐 것"에 올린다.
 NOTE
 echo
-git diff -U0 "$MERGE_BASE"...HEAD | awk '
-  /^--- a\// { oldfile = substr($0, 7); next }
-  /^\+\+\+ /  { next }
-  /^@@ /      { match($0, /-[0-9]+/); oldline = substr($0, RSTART + 1, RLENGTH - 1) + 0; next }
-  /^-/        { printf "  %s:%d  %s\n", oldfile, oldline, substr($0, 2); oldline++; next }
-' | grep -iE '(if *\(|try *\{|catch|throw|assert|return (res|response)?\.?status\(4|return (res|response)?\.?status\(5|forbidden|unauthor|permission|valid|verify|check|guard|rollback|release|lock|transaction|401|403|409)' \
-  | head -40
+# 주석만 지운 줄은 제외하고, 나머지에서 조건·예외·권한·트랜잭션 패턴을 찾는다
+DEFENSE_PATTERN='(^|[^A-Za-z0-9_])(if|elif|unless|guard|try|catch|except|rescue|finally|raise|throw|throws|assert|require|ensure|defer|with)([^A-Za-z0-9_]|$)'
+DEFENSE_PATTERN="$DEFENSE_PATTERN"'|status\([45][0-9][0-9]|sendStatus\([45]|forbidden|unauthor|permission|valid|verif|check|rollback|release|lock|transaction|401|403|409'
+REMOVED="$(git diff -U0 "$MERGE_BASE" | awk '
+  /^diff --git / { inhunk = 0; next }
+  !inhunk && /^--- / { oldfile = substr($0, 5); sub(/^a\//, "", oldfile); sub(/\t$/, "", oldfile); next }
+  /^@@ /      { inhunk = 1; match($0, /-[0-9]+/); oldline = substr($0, RSTART + 1, RLENGTH - 1) + 0; next }
+  inhunk && /^-/ {
+    body = substr($0, 2)
+    if (body !~ /^[ \t]*(\/\/|#|--|\/\*|\*)/) printf "  %s:%d  %s\n", oldfile, oldline, body
+    oldline++
+  }
+' | grep -iE "$DEFENSE_PATTERN")"
+if [ -n "$REMOVED" ]; then
+  printf '%s\n' "$REMOVED" | head -40
+  total="$(printf '%s\n' "$REMOVED" | wc -l)"
+  [ "$total" -gt 40 ] && echo "  ... 총 ${total}줄 중 40줄만 표시. 나머지는 git diff 로 직접 확인한다."
+fi
 echo
-echo "  (아무것도 없으면 이번 디프에서 제거된 방어 코드가 없다는 뜻이다)"
+echo "  (키워드 매칭이라 빠지는 줄이 있을 수 있다. 목록이 비어 있어도 삭제 줄은 git diff 로 직접 확인한다)"
 
 section "관련 테스트 파일 후보 (파일명 매칭)"
 printf '%s\n' "$SRC_FILES" | while IFS= read -r f; do
   [ -z "$f" ] && continue
   stem="$(basename "$f")"; stem="${stem%%.*}"
   [ ${#stem} -lt 3 ] && { echo "[$f] -> (파일명이 짧아 매칭 생략)"; continue; }
-  matches="$(git ls-files "*${stem}*" | while IFS= read -r c; do is_test_path "$c" && echo "$c"; done)"
+  matches="$(git ls-files --cached --others --exclude-standard "*${stem}*" | while IFS= read -r c; do is_test_path "$c" && echo "$c"; done)"
   if [ -n "$matches" ]; then
     echo "[$f]"; printf '%s\n' "$matches" | sed 's/^/  /'
   else
