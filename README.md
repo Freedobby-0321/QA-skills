@@ -54,7 +54,7 @@ origin/main 대비 회귀 테스트 범위 알려줘
 Claude Code에서 실행한다.
 
 ```
-/plugin marketplace add WindowHyun/QA-skills
+/plugin marketplace add Freedobby-0321/QA-skills
 /plugin install qa@qa-skills
 ```
 
@@ -63,8 +63,8 @@ Claude Code에서 실행한다.
 ### `npx skills` (서드파티 CLI, Node.js 필요)
 
 ```bash
-npx skills add WindowHyun/QA-skills --skill qa-report -a claude-code      # 현재 프로젝트
-npx skills add WindowHyun/QA-skills --skill qa-report -a claude-code -g   # 사용자 전역
+npx skills add Freedobby-0321/QA-skills --skill qa-report -a claude-code      # 현재 프로젝트
+npx skills add Freedobby-0321/QA-skills --skill qa-report -a claude-code -g   # 사용자 전역
 ```
 
 ### 직접 복사
