@@ -49,6 +49,26 @@ origin/main 대비 회귀 테스트 범위 알려줘
 
 ## 설치
 
+### 플러그인 (권장)
+
+Claude Code에서 실행한다.
+
+```
+/plugin marketplace add WindowHyun/QA-skills
+/plugin install qa@qa-skills
+```
+
+플러그인으로 설치한 스킬의 이름은 `qa:qa-report`다. 새 버전은 `/plugin marketplace update qa-skills`로 받는다.
+
+### `npx skills` (서드파티 CLI, Node.js 필요)
+
+```bash
+npx skills add WindowHyun/QA-skills --skill qa-report -a claude-code      # 현재 프로젝트
+npx skills add WindowHyun/QA-skills --skill qa-report -a claude-code -g   # 사용자 전역
+```
+
+### 직접 복사
+
 이 저장소를 클론한 위치에서 Claude Code를 실행하면 `.claude/skills/` 아래 스킬이 자동으로 인식된다.
 다른 프로젝트에서 쓰려면 스킬 디렉터리를 복사한다.
 
